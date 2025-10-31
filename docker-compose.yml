@@ -1,0 +1,121 @@
+version: "3.9"
+
+# Dockerized development environment for the PHP skeleton
+# Services: php-fpm (with Xdebug), nginx, mysql, adminer, redis, maildev
+
+services:
+  app:
+    container_name: ${COMPOSE_PROJECT_NAME:-php_skel}_app
+    build:
+      context: .
+      dockerfile: infrastructure/php/Dockerfile
+      args:
+        - PHP_VERSION=${PHP_VERSION:-8.3}
+        - USER_ID=${HOST_UID:-1000}
+        - GROUP_ID=${HOST_GID:-1000}
+    environment:
+      # App
+      - APP_ENV=${APP_ENV:-local}
+      - APP_DEBUG=${APP_DEBUG:-true}
+      - APP_TZ=${APP_TZ:-UTC}
+      # Logging
+      - LOG_LEVEL=${LOG_LEVEL:-debug}
+      - LOG_MAX_BYTES=${LOG_MAX_BYTES:-5242880}
+      # Xdebug toggles (off by default for performance)
+      - XDEBUG_MODE=${XDEBUG_MODE:-off}
+      - XDEBUG_CLIENT_HOST=${XDEBUG_CLIENT_HOST:-host.docker.internal}
+      - XDEBUG_CLIENT_PORT=${XDEBUG_CLIENT_PORT:-9003}
+    volumes:
+      - ./:/var/www/html:cached
+    working_dir: /var/www/html
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "php", "-v"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  web:
+    container_name: ${COMPOSE_PROJECT_NAME:-php_skel}_web
+    build:
+      context: .
+      dockerfile: infrastructure/nginx/Dockerfile
+    depends_on:
+      - app
+    ports:
+      - "${NGINX_HTTP_PORT:-8080}:80"
+    volumes:
+      - ./:/var/www/html:cached
+    networks:
+      - backend
+
+  db:
+    container_name: ${COMPOSE_PROJECT_NAME:-php_skel}_db
+    image: mysql:8.0
+    command: ["--default-authentication-plugin=mysql_native_password"]
+    environment:
+      - MYSQL_ROOT_PASSWORD=${DB_ROOT_PASSWORD:-root}
+      - MYSQL_DATABASE=${DB_DATABASE:-app}
+      - MYSQL_USER=${DB_USERNAME:-app}
+      - MYSQL_PASSWORD=${DB_PASSWORD:-secret}
+    ports:
+      - "${MYSQL_PORT:-3306}:3306"
+    volumes:
+      - db_data:/var/lib/mysql
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u $$MYSQL_USER --password=$$MYSQL_PASSWORD || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  adminer:
+    container_name: ${COMPOSE_PROJECT_NAME:-php_skel}_adminer
+    image: adminer:latest
+    restart: unless-stopped
+    depends_on:
+      - db
+    environment:
+      - ADMINER_DEFAULT_SERVER=db
+    ports:
+      - "${ADMINER_PORT:-8081}:8080"
+    networks:
+      - backend
+
+  redis:
+    container_name: ${COMPOSE_PROJECT_NAME:-php_skel}_redis
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  maildev:
+    container_name: ${COMPOSE_PROJECT_NAME:-php_skel}_maildev
+    image: maildev/maildev:2
+    environment:
+      - MAILDEV_WEB_PORT=1080
+      - MAILDEV_SMTP_PORT=1025
+    ports:
+      - "${MAILDEV_WEB_PORT:-1080}:1080"
+      - "${MAILDEV_SMTP_PORT:-1025}:1025"
+    networks:
+      - backend
+
+volumes:
+  db_data:
+  redis_data:
+
+networks:
+  backend:
+    driver: bridge
